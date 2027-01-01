@@ -59,21 +59,19 @@ func (s *nudgeState) prune(exists func(string) bool) {
 
 // evaluate applies the fire-once hysteresis to both counters: a signal
 // re-arms while its count is below the threshold, and fires (disarming)
-// when armed at or over it.
+// when armed at or over it. A threshold of 0 means the signal has no
+// settings: it never fires and stays armed.
 func (s *nudgeState) evaluate(dirtyThreshold, confidenceStreak int) (dirty, confidence bool) {
-	if len(s.Dirty) < dirtyThreshold {
-		s.Armed = true
+	step := func(armed *bool, count, threshold int) bool {
+		if threshold == 0 || count < threshold {
+			*armed = true
+			return false
+		}
+		fire := *armed
+		*armed = false
+		return fire
 	}
-	if s.Armed && len(s.Dirty) >= dirtyThreshold {
-		s.Armed, dirty = false, true
-	}
-	if s.Streak < confidenceStreak {
-		s.ConfidenceArmed = true
-	}
-	if s.ConfidenceArmed && s.Streak >= confidenceStreak {
-		s.ConfidenceArmed, confidence = false, true
-	}
-	return dirty, confidence
+	return step(&s.Armed, len(s.Dirty), dirtyThreshold), step(&s.ConfidenceArmed, s.Streak, confidenceStreak)
 }
 
 // byAge returns the paths oldest first, ties by path.
@@ -128,9 +126,13 @@ var testPhrasings = []string{
 }
 
 // ratchetTests moves the next test-quality firing a full threshold of new
-// test files away once the count reaches it, and reports whether it did.
+// test files away once the count reaches it, and reports whether it did. A
+// testFiles of 0 means the signal has no settings, and never fires.
 func (s *nudgeState) ratchetTests(testFiles int) bool {
-	if len(s.TestFiles) == 0 || len(s.TestFiles) < s.TestNextFire {
+	if s.TestNextFire == 0 { // the signal was configured after this state began
+		s.TestNextFire = testFiles
+	}
+	if testFiles == 0 || len(s.TestFiles) == 0 || len(s.TestFiles) < s.TestNextFire {
 		return false
 	}
 	s.TestNextFire += testFiles

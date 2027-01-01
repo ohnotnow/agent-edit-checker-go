@@ -59,6 +59,7 @@ func TestHookToolFailsLogs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := useTempConfig(t)
+			writeRules(t, dir, "[log]\ntool_fails = true\n")
 			useFixedClock(t)
 			code, stderr := run(t, tt.payload, "hook", "tool-fails")
 			if code != 0 || stderr != "" {
@@ -78,6 +79,7 @@ func TestHookToolFailsWritesNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := useTempConfig(t)
+			writeRules(t, dir, "[log]\ntool_fails = true\n")
 			code, stderr := run(t, payload, "hook", "tool-fails")
 			if code != 0 || stderr != "" {
 				t.Errorf("code=%d stderr=%q", code, stderr)
@@ -89,12 +91,21 @@ func TestHookToolFailsWritesNothing(t *testing.T) {
 	}
 }
 
-func TestHookToolFailsIgnoresOverlay(t *testing.T) {
-	dir := useTempConfig(t)
-	writeOverlay(t, dir, "disabled = [\n")
-	code, stderr := run(t, `{"tool_name":"Bash","tool_input":{"command":"ls"},"error":"x"}`, "hook", "tool-fails")
-	if code != 0 || stderr != "" {
-		t.Errorf("code=%d stderr=%q", code, stderr)
+func TestEachLogKeyTurnsOnItsOwnLog(t *testing.T) {
+	logs := map[string]string{"tool_use": "tool-use.log", "tool_fails": "tool-fails.log", "nudges": "state-nudge.log"}
+	for key := range logs {
+		t.Run(key, func(t *testing.T) {
+			dir, work := nudgeEnv(t)
+			writeRules(t, dir, "[nudge]\ndirty_threshold = 1\n[log]\n"+key+" = true\n")
+			run(t, everyHook["bash"], "hook", "bash")
+			run(t, everyHook["tool-fails"], "hook", "tool-fails")
+			nudge(t, nudgeCall{tool: "Write", path: touch(t, work, 1)[0]})
+			for other, name := range logs {
+				if _, err := os.Stat(filepath.Join(dir, "aec", name)); (err == nil) != (other == key) {
+					t.Errorf("%s: stat error %v", name, err)
+				}
+			}
+		})
 	}
 }
 

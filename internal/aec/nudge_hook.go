@@ -37,8 +37,9 @@ var stateKeyRe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
 // runNudge is the nudge hook. It tracks files edited but not re-read and
 // runs of edits without a Read, per session, and when a signal fires it
-// prints the message as PostToolUse additional context. It never fails:
-// any error or panic ends it quietly.
+// prints the message as PostToolUse additional context. With no signal on
+// it does nothing and keeps no state. It never fails: any error or panic
+// ends it quietly.
 func runNudge(stdin io.Reader, stdout io.Writer) {
 	defer func() { _ = recover() }()
 
@@ -47,14 +48,8 @@ func runNudge(stdin io.Reader, stdout io.Writer) {
 		return
 	}
 	path := p.ToolInput.FilePath
-	var cfg NudgeSettings
-	var signals []Signal
-	if p.ToolName == "Agent" {
-		cfg, signals = nudgeConfig()
-		if p.ToolInput.SubagentType != cfg.TestAgent {
-			return
-		}
-	} else {
+	isAgent := p.ToolName == "Agent"
+	if !isAgent {
 		if path == "" || !slices.Contains([]string{"Write", "Edit", "Read"}, p.ToolName) {
 			return
 		}
@@ -63,14 +58,17 @@ func runNudge(stdin io.Reader, stdout io.Writer) {
 				return
 			}
 		}
-		cfg, signals = nudgeConfig()
 	}
-	key := stateKeyRe.ReplaceAllString(p.SessionID+suffixIf("--", p.AgentID), "_")
-	dir, err := configDir()
-	if err != nil {
+	conf, err := loadHookConfig()
+	if conf == nil || err != nil || !conf.anySignalOn() {
 		return
 	}
-	stateDir := filepath.Join(dir, "aec", "state")
+	cfg := conf.Nudge
+	if isAgent && (cfg.TestAgent == "" || p.ToolInput.SubagentType != cfg.TestAgent) {
+		return
+	}
+	key := stateKeyRe.ReplaceAllString(p.SessionID+suffixIf("--", p.AgentID), "_")
+	stateDir := filepath.Join(conf.dir, "state")
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return
 	}
@@ -86,20 +84,24 @@ func runNudge(stdin io.Reader, stdout io.Writer) {
 	defer unlockFile(f)
 
 	state := readNudgeState(f, cfg)
-	logFile, _ := logPath("state-nudge.log")
-	if p.ToolName == "Agent" {
+	logNudge := func(fields ...string) {
+		if conf.Log.Nudges {
+			appendLog(filepath.Join(conf.dir, "state-nudge.log"), append([]string{key}, fields...)...)
+		}
+	}
+	if isAgent {
 		cleared := len(state.TestFiles)
 		state.TestFiles = map[string]int64{}
 		state.TestNextFire = cfg.TestFiles
 		if writeNudgeState(f, state) == nil && cleared > 0 {
-			appendLog(logFile, key, "test-nudge-reset ("+cfg.TestAgent+" launched; "+strconv.Itoa(cleared)+" test files cleared)")
+			logNudge("test-nudge-reset (" + cfg.TestAgent + " launched; " + strconv.Itoa(cleared) + " test files cleared)")
 		}
 		return
 	}
 
 	nowUnix := now().Unix()
 	state.record(p.ToolName, path, nowUnix)
-	if p.ToolName != "Read" && strings.HasSuffix(path, ".php") && strings.Contains(path, "/tests/") {
+	if cfg.TestFiles > 0 && p.ToolName != "Read" && strings.HasSuffix(path, ".php") && strings.Contains(path, "/tests/") {
 		if root, ok := findUp(filepath.Dir(path), "artisan"); ok && strings.HasPrefix(path, root+"/tests/") {
 			if _, seen := state.TestFiles[path]; !seen {
 				state.TestFiles[path] = nowUnix
@@ -107,23 +109,20 @@ func runNudge(stdin io.Reader, stdout io.Writer) {
 		}
 	}
 	state.prune(isRegularFile)
-	enabled := func(name string) bool {
-		return slices.ContainsFunc(signals, func(s Signal) bool { return s.Name == name && s.Enabled })
-	}
 	threshold, model := cfg.DirtyThreshold, ""
-	if p.AgentID == "" && enabled("state-load") && len(state.Dirty) >= cfg.lowestThreshold() {
+	if p.AgentID == "" && conf.signalOn("state-load") && len(state.Dirty) >= cfg.lowestThreshold() {
 		model = detectModel(p.TranscriptPath)
 		threshold = cfg.ThresholdFor(model)
 	}
 	dirtyFire, confidenceFire := state.evaluate(threshold, cfg.ConfidenceStreak)
 
 	testFire := false
-	if state.ratchetTests(cfg.TestFiles) && enabled("test-quality") {
+	if state.ratchetTests(cfg.TestFiles) && conf.signalOn("test-quality") {
 		if testAgentInstalled(cfg.TestAgent, filepath.Dir(byAge(state.TestFiles)[0])) {
 			testFire = true
 			state.TestFired++
 		} else {
-			appendLog(logFile, key, "test-nudge-skipped at "+strconv.Itoa(len(state.TestFiles))+" test files - no "+cfg.TestAgent+" agent installed (see https://github.com/ohnotnow/agentic-stuff)")
+			logNudge("test-nudge-skipped at " + strconv.Itoa(len(state.TestFiles)) + " test files - no " + cfg.TestAgent + " agent installed (see https://github.com/ohnotnow/agentic-stuff)")
 		}
 	}
 	if err := writeNudgeState(f, state); err != nil {
@@ -131,7 +130,7 @@ func runNudge(stdin io.Reader, stdout io.Writer) {
 	}
 
 	var messages []string
-	if dirtyFire && enabled("state-load") {
+	if dirtyFire && conf.signalOn("state-load") {
 		messages = append(messages, stateLoadMessage(state, threshold, nowUnix))
 		label := model
 		switch {
@@ -141,17 +140,17 @@ func runNudge(stdin io.Reader, stdout io.Writer) {
 		default:
 			label = "unknown"
 		}
-		appendLog(logFile, key,
+		logNudge(
 			"fired at "+strconv.Itoa(len(state.Dirty))+" (threshold "+strconv.Itoa(threshold)+", model "+label+")",
 			strings.Join(byAge(state.Dirty), ", "))
 	}
-	if confidenceFire && enabled("confidence-check") {
+	if confidenceFire && conf.signalOn("confidence-check") {
 		messages = append(messages, confidenceMessage(state, nowUnix))
-		appendLog(logFile, key, "confidence-fired at streak "+strconv.Itoa(state.Streak))
+		logNudge("confidence-fired at streak " + strconv.Itoa(state.Streak))
 	}
 	if testFire {
 		messages = append(messages, testQualityMessage(state, cfg.TestAgent, nowUnix))
-		appendLog(logFile, key,
+		logNudge(
 			"test-nudge-fired at "+strconv.Itoa(len(state.TestFiles))+" test files (firing #"+strconv.Itoa(state.TestFired)+")",
 			strings.Join(byAge(state.TestFiles), ", "))
 	}
@@ -168,23 +167,6 @@ func runNudge(stdin io.Reader, stdout io.Writer) {
 		return
 	}
 	_, _ = stdout.Write(append(out, '\n'))
-}
-
-// nudgeConfig returns the effective nudge settings and signals, or the
-// defaults with every signal on when the overlay cannot be used. It
-// prints nothing.
-func nudgeConfig() (NudgeSettings, []Signal) {
-	defaults, err := LoadDefaults()
-	if err == nil {
-		if merged, err := loadMerged(defaults); err == nil {
-			return merged.Nudge, merged.Signals
-		}
-	}
-	cfg, err := LoadDefaultNudge()
-	if err != nil {
-		panic(err) // the embedded file is validated by the test suite
-	}
-	return cfg, mergeSignals(nil)
 }
 
 func readNudgeState(f *os.File, cfg NudgeSettings) *nudgeState {

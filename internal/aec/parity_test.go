@@ -54,7 +54,7 @@ func loadFixtures(t *testing.T, kind string) map[string]fixture {
 }
 
 func TestFixtures(t *testing.T) {
-	useTempConfig(t)
+	useExamples(t)
 	for _, kind := range []string{"edit", "bash"} {
 		for name, f := range loadFixtures(t, kind) {
 			t.Run(kind+"/"+name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestFixtures(t *testing.T) {
 }
 
 func TestPromptFixtures(t *testing.T) {
-	useTempConfig(t)
+	useExamples(t)
 	for name, f := range loadFixtures(t, "prompt") {
 		t.Run("prompt/"+name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -86,7 +86,7 @@ func TestPromptFixtures(t *testing.T) {
 			if code != 0 || stderr.Len() != 0 {
 				t.Fatalf("exit %d stderr %q", code, stderr.String())
 			}
-			injected := strings.Contains(stdout.String(), defaultRule(t, f.Rule).Message)
+			injected := strings.Contains(stdout.String(), exampleRule(t, f.Rule).Message)
 			if injected != (f.Expect == "inject") {
 				t.Errorf("injected=%v, want %s (%s)\nstdout: %s", injected, f.Expect, f.Why, stdout.String())
 			}
@@ -94,7 +94,7 @@ func TestPromptFixtures(t *testing.T) {
 	}
 }
 
-func TestEveryDefaultRuleHasFiringFixture(t *testing.T) {
+func TestEveryExampleRuleHasFiringFixture(t *testing.T) {
 	covered := map[string]bool{}
 	for _, kind := range []string{"edit", "bash", "prompt"} {
 		for _, f := range loadFixtures(t, kind) {
@@ -103,11 +103,7 @@ func TestEveryDefaultRuleHasFiringFixture(t *testing.T) {
 			}
 		}
 	}
-	rules, err := LoadDefaults()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range rules {
+	for _, r := range examples(t) {
 		if !covered[r.Name] {
 			t.Errorf("no deny or inject fixture for %s", r.Name)
 		}

@@ -20,7 +20,9 @@ fixtures="$root/internal/aec/testdata/fixtures"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/php" "$tmp/config"
+mkdir -p "$tmp/php" "$tmp/config/aec"
+# aec runs only the rules in rules.toml, so give it every example rule.
+cp "$root/internal/aec/rules.toml" "$tmp/config/aec/rules.toml"
 
 go build -o "$tmp/aec" "$root/cmd/aec"
 

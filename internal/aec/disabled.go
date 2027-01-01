@@ -3,6 +3,7 @@ package aec
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -82,25 +83,22 @@ func arrayEnd(lines []string, i int) int {
 }
 
 func disabledLine(names []string) string {
-	quoted := make([]string, len(names))
-	for i, n := range names {
-		quoted[i] = basicString(n)
-	}
-	return "disabled = [" + strings.Join(quoted, ", ") + "]"
+	return "disabled = " + stringList(names)
 }
 
 // writeFile is os.WriteFile; tests replace it to corrupt a write.
 var writeFile = os.WriteFile
 
-// WriteDisabled rewrites the overlay at path so its disabled list is names,
-// writes atomically, then decodes the file again and checks the list
-// matches. A missing file is created from the starter overlay first.
+// WriteDisabled rewrites the rules.toml at path so its disabled list is
+// names, leaving every other line alone, then loads the file again and
+// checks the list matches. It changes nothing when the file is missing or
+// broken.
 func WriteDisabled(path string, names []string) error {
-	if _, err := ensureOverlay(path); err != nil {
-		return err
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
+		return err
+	}
+	if _, err := LoadConfig(path); err != nil {
 		return err
 	}
 	out, err := setDisabled(string(data), names)
@@ -110,18 +108,23 @@ func WriteDisabled(path string, names []string) error {
 	if err := replaceFile(path, out); err != nil {
 		return err
 	}
-	ov, err := LoadOverlay(path)
+	cfg, err := LoadConfig(path)
 	if err != nil {
 		return fmt.Errorf("verify after write: %w", err)
 	}
-	if !sameSet(ov.Disabled, names) {
-		return fmt.Errorf("%s: wrote disabled = %v but read back %v", path, names, ov.Disabled)
+	if !sameSet(cfg.Disabled, names) {
+		return fmt.Errorf("%s: wrote disabled = %v but read back %v", path, names, cfg.Disabled)
 	}
 	return nil
 }
 
 // replaceFile writes data to a sibling temp file and renames it over path.
+// When path is a symlink, as in a dotfiles setup, the file it points to is
+// replaced and the link is kept.
 func replaceFile(path, data string) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
 	tmp := path + ".tmp"
 	if err := writeFile(tmp, []byte(data), 0o644); err != nil {
 		return err
@@ -129,57 +132,6 @@ func replaceFile(path, data string) error {
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err
-	}
-	return nil
-}
-
-// publishNote goes above a published rule. %s is the rule name.
-const publishNote = `# Copied from the default %s rule. Keep the name, change what you
-# like, and delete any key you leave alone so it keeps following the
-# default when aec is updated.
-`
-
-// PublishRule appends r to the overlay at path as a complete [[rules]]
-// block under publishNote, so it can be edited there. It refuses when the
-// overlay already has a block with r's name, since a duplicate name makes
-// the whole overlay invalid. A missing file is created from the starter
-// overlay first. After writing it decodes the file again and checks the
-// block reads back with r's pattern and message.
-func PublishRule(path string, r Rule) error {
-	if _, err := ensureOverlay(path); err != nil {
-		return err
-	}
-	ov, err := LoadOverlay(path)
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(ov.Rules, func(o overlayRule) bool { return o.Name == r.Name }) {
-		return fmt.Errorf("%s is already in %s", r.Name, path)
-	}
-	var block strings.Builder
-	if err := emitRule(&block, r); err != nil {
-		return err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	src := strings.TrimRight(string(data), "\n")
-	if src != "" {
-		src += "\n\n"
-	}
-	out := src + fmt.Sprintf(publishNote, r.Name) + strings.TrimRight(block.String(), "\n") + "\n"
-	if err := replaceFile(path, out); err != nil {
-		return err
-	}
-	ov, err = LoadOverlay(path)
-	if err != nil {
-		return fmt.Errorf("verify after write: %w", err)
-	}
-	i := slices.IndexFunc(ov.Rules, func(o overlayRule) bool { return o.Name == r.Name })
-	if i < 0 || ov.Rules[i].Pattern == nil || *ov.Rules[i].Pattern != r.Pattern ||
-		ov.Rules[i].Message == nil || *ov.Rules[i].Message != r.Message {
-		return fmt.Errorf("%s: wrote rule %s but it did not read back the same", path, r.Name)
 	}
 	return nil
 }

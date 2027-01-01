@@ -1,4 +1,36 @@
-# Default rules embedded in the aec binary.
+# Example rules for aec. Nothing in this file runs.
+#
+# They come from one developer's projects, mostly Laravel and PHP, so many
+# will not suit yours. aec only runs what is in rules.toml, in this folder.
+# Copy this file to rules.toml and delete what you don't want, or start an
+# empty rules.toml and copy in the rules you like.
+#
+# aec install overwrites this file with the latest examples, so make your
+# changes in rules.toml.
+#
+# A rule is a name, a regex and a message. There are three kinds:
+#
+# - A file rule has files. It runs on every Write and Edit to those file
+#   types ("php", ".blade.php", "migration.php", or "*" for every file) and
+#   blocks the edit when pattern matches the new content. The message is
+#   what the agent sees instead of the edit. With max_matches it blocks only
+#   when the edit adds more than that many matches.
+#
+# - A command rule has command. It runs on every Bash call whose command
+#   matches command, and blocks it when pattern also matches. With
+#   type = "require" it blocks when pattern does not match.
+#
+# - A prompt rule has prompt = true. It runs on every prompt you submit and,
+#   when pattern matches, adds the message to the agent's context. It never
+#   blocks.
+#
+# Patterns are PHP-style regexes with delimiters and the flags i, m and s.
+# Put them in single quotes so TOML leaves the backslashes alone.
+
+# Names listed here are switched off without deleting them: any rule in the
+# file, or the nudges state-load, confidence-check and test-quality. aec tui
+# edits this line for you.
+disabled = []
 
 [[rules]]
 name = "one-test-at-a-time"
@@ -164,14 +196,33 @@ prompt = true
 pattern = '/\b(recommend|how should (we|i)|which (option|approach)|what.?s your (thinking|take)|should (we|i) use)\b/i'
 message = '''This looks like you're being asked for a recommendation, an opinion, or a "which approach" call. If it touches this codebase, load the `grounded-recommendation` skill if available and read the relevant code first - don't recommend from memory or from what you assume the code does.'''
 
+# Nudges add a message to the agent's context mid-session. Each one runs
+# only when its settings are here; delete a setting to do without it.
 [nudge]
+# state-load: this many files edited and not re-read since.
 dirty_threshold = 5
+# confidence-check: this many edits in a row with no Read.
 confidence_streak = 12
+# test-quality: this many Laravel test files edited since the last review
+# by test_agent, a subagent you have installed. The two go together.
 test_files = 8
 test_agent = "test-quality-checker"
 
+# Optional: the state-load number for models whose id contains the name. The
+# longest match wins, and dirty_threshold covers every other model.
 [nudge.models]
 haiku = 5
 opus = 7
 fable = 10
 mythos = 10
+
+# Logs, kept in this folder and never trimmed. A log is off unless it is
+# true here. tool-use.log holds every Bash command exactly as the agent ran
+# it, so it can end up holding passwords and keys.
+[log]
+# tool-use.log: every Bash command, marked allowed or denied.
+tool_use = true
+# tool-fails.log: every tool call that failed.
+tool_fails = true
+# state-nudge.log: each nudge that fired, and why.
+nudges = true

@@ -5,12 +5,11 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/BurntSushi/toml"
 	"github.com/dlclark/regexp2"
 )
 
 //go:embed rules.toml
-var defaultRulesTOML []byte
+var exampleRulesTOML []byte
 
 // Rule is one check. Files names the file types the rule runs on for
 // Write/Edit content; Command is a PHP-style regex a Bash command must match
@@ -27,69 +26,39 @@ type Rule struct {
 	Type       string   `toml:"type"`        // "forbid" (default when empty) or "require"; command rules only
 	MaxMatches *int     `toml:"max_matches"` // files only; nil means any match blocks
 
-	// Enabled is false only when the overlay's disabled list names the rule.
-	Enabled bool   `toml:"-"`
-	Origin  Origin `toml:"-"`
+	// Enabled is false only when the disabled list names the rule.
+	Enabled bool `toml:"-"`
 
 	re        *regexp2.Regexp // compiled Pattern
 	commandRe *regexp2.Regexp // compiled Command, nil when Command is ""
 }
 
-// Origin records where an effective rule came from.
-type Origin int
-
-const (
-	OriginDefault    Origin = iota // untouched default
-	OriginOverridden               // default with one or more keys replaced by the overlay
-	OriginUser                     // rule that exists only in the overlay
-)
-
-func (o Origin) String() string {
-	switch o {
-	case OriginOverridden:
-		return "overridden"
-	case OriginUser:
-		return "user"
-	}
-	return "default"
-}
-
-// RuleSet is an ordered list of rules. Order is file order and is preserved
-// so violations print in the same order the PHP hooks used.
-type RuleSet []Rule
-
-type rulesFile struct {
-	Rules []Rule        `toml:"rules"`
-	Nudge NudgeSettings `toml:"nudge"`
-}
-
 var nameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// LoadDefaults decodes the rules embedded in the binary, validates them and
-// compiles every pattern.
-func LoadDefaults() (RuleSet, error) {
-	return parseRules(defaultRulesTOML)
+// loadExamples reads the example file embedded in the binary. The examples
+// are for copying and comparing; no hook runs them.
+func loadExamples() (*Config, error) {
+	cfg, err := parseConfig(exampleRulesTOML)
+	if err != nil {
+		return nil, fmt.Errorf("example rules: %w", err)
+	}
+	return cfg, nil
 }
 
-func parseRules(data []byte) (RuleSet, error) {
-	var f rulesFile
-	if _, err := toml.Decode(string(data), &f); err != nil {
-		return nil, fmt.Errorf("decode rules: %w", err)
-	}
-	seen := make(map[string]bool, len(f.Rules))
-	for i := range f.Rules {
-		r := &f.Rules[i]
-		if err := validateRule(r); err != nil {
-			return nil, err
+// prepareRules validates rules, compiles their patterns in place, and
+// refuses a repeated name.
+func prepareRules(rules []Rule) error {
+	seen := make(map[string]bool, len(rules))
+	for i := range rules {
+		if err := validateRule(&rules[i]); err != nil {
+			return err
 		}
-		if seen[r.Name] {
-			return nil, fmt.Errorf("rule %q: duplicate name", r.Name)
+		if seen[rules[i].Name] {
+			return fmt.Errorf("rule %q: duplicate name", rules[i].Name)
 		}
-		seen[r.Name] = true
-		r.Enabled = true
-		r.Origin = OriginDefault
+		seen[rules[i].Name] = true
 	}
-	return RuleSet(f.Rules), nil
+	return nil
 }
 
 // validateRule checks one rule's fields and compiles its patterns in place.

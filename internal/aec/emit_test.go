@@ -2,7 +2,6 @@ package aec
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -17,23 +16,13 @@ func emitOne(t *testing.T, r Rule) string {
 }
 
 func sameRule(a, b Rule) bool {
-	if a.MaxMatches == nil != (b.MaxMatches == nil) {
-		return false
-	}
-	if a.MaxMatches != nil && *a.MaxMatches != *b.MaxMatches {
-		return false
-	}
-	return a.Name == b.Name && a.Pattern == b.Pattern && a.Message == b.Message &&
-		a.Command == b.Command && a.Prompt == b.Prompt && a.Type == b.Type && slices.Equal(a.Files, b.Files)
+	return a.Name == b.Name && len(ruleDiff(a, b)) == 0
 }
 
-func TestEmitRoundTripsDefaults(t *testing.T) {
-	defaults, err := LoadDefaults()
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestEmitRoundTripsExamples(t *testing.T) {
+	want := examples(t)
 	var b bytes.Buffer
-	for _, r := range defaults {
+	for _, r := range want {
 		if err := emitRule(&b, r); err != nil {
 			t.Fatal(err)
 		}
@@ -42,12 +31,12 @@ func TestEmitRoundTripsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse emitted TOML: %v\n%s", err, b.String())
 	}
-	if len(back) != len(defaults) {
-		t.Fatalf("got %d rules back, want %d", len(back), len(defaults))
+	if len(back) != len(want) {
+		t.Fatalf("got %d rules back, want %d", len(back), len(want))
 	}
-	for i := range defaults {
-		if !sameRule(defaults[i], back[i]) {
-			t.Errorf("rule %q changed:\n%+v\n%+v", defaults[i].Name, defaults[i], back[i])
+	for i := range want {
+		if !sameRule(want[i], back[i]) {
+			t.Errorf("rule %q changed:\n%+v\n%+v", want[i].Name, want[i], back[i])
 		}
 	}
 }
@@ -125,23 +114,19 @@ func TestEmitMessageEscapes(t *testing.T) {
 	}
 }
 
-func TestEmitErrors(t *testing.T) {
-	cases := []struct {
-		label string
-		rule  Rule
-		want  string
-	}{
-		{"tab in message", Rule{Name: "n", Files: []string{"php"}, Pattern: `/x/`, Message: "a\tb"}, `rule "n": message`},
-		{"tab in multi-line message", Rule{Name: "n", Prompt: true, Pattern: `/x/`, Message: "a\n\tb"}, `rule "n": message`},
-		{"triple quote in multi-line message", Rule{Name: "n", Prompt: true, Pattern: `/x/`, Message: "a\n'''b"}, `rule "n": message`},
-		{"pattern ends with quote", Rule{Name: "p", Files: []string{"php"}, Pattern: `/x'/'`, Message: "m"}, `rule "p": pattern`},
-		{"triple quote in command", Rule{Name: "c", Command: `/'''/`, Pattern: `/x/`, Message: "m"}, `rule "c": command`},
-	}
-	for _, c := range cases {
-		var b bytes.Buffer
-		err := emitRule(&b, c.rule)
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: err=%v want %q", c.label, err, c.want)
+// The literal forms cannot hold these, so they fall back to basic strings.
+func TestEmitAwkwardValuesRoundTrip(t *testing.T) {
+	values := []string{"a\tb", "a\n\tb", "a\n'''b", "ends with '", "a\nends with '", "cr\r\nlf", "bell\x07 del\x7f", "'''"}
+	for _, v := range values {
+		want := Rule{Name: "n", Files: []string{"php"}, Command: "/" + v + "/", Pattern: "#" + v + "#", Message: v}
+		out := emitOne(t, want)
+		back, err := parseRules([]byte(out))
+		if err != nil {
+			t.Errorf("%q: parse: %v\n%s", v, err, out)
+			continue
+		}
+		if !sameRule(back[0], want) {
+			t.Errorf("%q changed: %+v\n%s", v, back[0], out)
 		}
 	}
 }

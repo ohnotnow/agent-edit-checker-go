@@ -12,12 +12,31 @@ import (
 	"time"
 )
 
-// nudgeEnv points the config dir at a temp dir, pins the clock, and stops
-// the hook ignoring the test's temp files. It returns the config dir and
-// a work dir for files the agent "edits".
+// allNudges is a rules.toml that turns on every signal and the nudge log.
+// A disabled line can go above it.
+const allNudges = `
+[nudge]
+dirty_threshold = 5
+confidence_streak = 12
+test_files = 8
+test_agent = "test-quality-checker"
+
+[nudge.models]
+haiku = 5
+fable = 10
+
+[log]
+nudges = true
+`
+
+// nudgeEnv points the config dir at a temp dir whose rules.toml is
+// allNudges, pins the clock, and stops the hook ignoring the test's temp
+// files. It returns the config dir and a work dir for files the agent
+// "edits".
 func nudgeEnv(t *testing.T) (string, string) {
 	t.Helper()
 	cfg := useTempConfig(t)
+	writeRules(t, cfg, allNudges)
 	useFixedClock(t)
 	old := nudgeIgnoredPrefixes
 	nudgeIgnoredPrefixes = []string{filepath.Join(t.TempDir(), "ignored") + "/"}
@@ -140,7 +159,7 @@ func TestNudgeStateLoadFiresOnceAndRearms(t *testing.T) {
 
 func TestNudgeConfidenceCheck(t *testing.T) {
 	cfg, dir := nudgeEnv(t)
-	writeOverlay(t, cfg, `disabled = ["state-load"]`)
+	writeRules(t, cfg, `disabled = ["state-load"]`+allNudges)
 	f := touch(t, dir, 1)[0]
 	for i := 1; i < 12; i++ {
 		if got := nudge(t, nudgeCall{tool: "Edit", path: f}); got != "" {
@@ -169,7 +188,7 @@ func TestNudgeConfidenceCheck(t *testing.T) {
 
 func TestNudgeDisabledSignalKeepsState(t *testing.T) {
 	cfg, dir := nudgeEnv(t)
-	writeOverlay(t, cfg, `disabled = ["state-load"]`)
+	writeRules(t, cfg, `disabled = ["state-load"]`+allNudges)
 	files := touch(t, dir, 5)
 	for _, f := range files {
 		if got := nudge(t, nudgeCall{tool: "Write", path: f}); got != "" {
@@ -181,9 +200,9 @@ func TestNudgeDisabledSignalKeepsState(t *testing.T) {
 	}
 }
 
-func TestNudgeOverlayThreshold(t *testing.T) {
+func TestNudgeThresholdSetting(t *testing.T) {
 	cfg, dir := nudgeEnv(t)
-	writeOverlay(t, cfg, "[nudge]\ndirty_threshold = 3\n")
+	writeRules(t, cfg, "[nudge]\ndirty_threshold = 3\n")
 	files := touch(t, dir, 3)
 	nudge(t, nudgeCall{tool: "Write", path: files[0]})
 	nudge(t, nudgeCall{tool: "Write", path: files[1]})
@@ -255,7 +274,7 @@ func TestNudgeNeverFails(t *testing.T) {
 			t.Errorf("%q: code=%d stdout=%q stderr=%q", payload, code, stdout, stderr)
 		}
 	}
-	os.WriteFile(filepath.Join(cfg, "aec"), nil, 0o644)
+	os.WriteFile(filepath.Join(cfg, "aec", "state"), nil, 0o644)
 	if got := nudge(t, nudgeCall{tool: "Write", path: f}); got != "" {
 		t.Errorf("unwritable state dir: %q", got)
 	}
@@ -264,16 +283,66 @@ func TestNudgeNeverFails(t *testing.T) {
 	}
 }
 
-func TestNudgeBrokenOverlayIsSilent(t *testing.T) {
-	cfg, dir := nudgeEnv(t)
-	writeOverlay(t, cfg, "disabled = [\n")
-	files := touch(t, dir, 5)
-	var got string
-	for _, f := range files {
-		got = nudge(t, nudgeCall{tool: "Write", path: f})
+// Each signal fires with only its own settings in the file, and an edit run
+// that would fire all three otherwise leaves the other two quiet.
+func TestNudgeSignalsAreOptIn(t *testing.T) {
+	signals := map[string]struct{ settings, message string }{
+		"state-load":       {"dirty_threshold = 3\n", "State-load nudge"},
+		"confidence-check": {"confidence_streak = 3\n", "Confidence check"},
+		"test-quality":     {"test_files = 3\ntest_agent = \"my-reviewer\"\n", "Test-quality nudge"},
 	}
-	if !strings.HasPrefix(got, "State-load nudge") {
-		t.Errorf("defaults should apply: %q", got)
+	for name, c := range signals {
+		t.Run(name, func(t *testing.T) {
+			cfg, dir := nudgeEnv(t)
+			writeRules(t, cfg, "[nudge]\n"+c.settings)
+			_, tests := laravelApp(t, dir, 3, true, "my-reviewer")
+			var got string
+			for _, p := range tests {
+				got += nudge(t, nudgeCall{tool: "Write", path: p})
+			}
+			for other, o := range signals {
+				if fired := strings.Contains(got, o.message); fired != (other == name) {
+					t.Errorf("%s fired = %v:\n%s", other, fired, got)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(cfg, "aec", "state-nudge.log")); err == nil {
+				t.Error("wrote a log that is not turned on")
+			}
+		})
+	}
+}
+
+func TestNudgeKeepsNoStateWithEverySignalOff(t *testing.T) {
+	for name, src := range map[string]string{
+		"no nudge table":  noPanicRule,
+		"every one named": "disabled = [\"state-load\", \"confidence-check\", \"test-quality\"]\n" + allNudges,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, dir := nudgeEnv(t)
+			writeRules(t, cfg, src)
+			for _, f := range touch(t, dir, 6) {
+				nudge(t, nudgeCall{tool: "Write", path: f})
+			}
+			nudge(t, nudgeCall{tool: "Agent", subagentType: "test-quality-checker"})
+			nudge(t, nudgeCall{tool: "Agent"})
+			if got := filesUnder(t, cfg); len(got) != 2 {
+				t.Errorf("created files: %v", got)
+			}
+		})
+	}
+}
+
+// State begun without test-quality settings must not fire on the first test
+// file once they are added.
+func TestNudgeSignalAddedMidSession(t *testing.T) {
+	cfg, dir := nudgeEnv(t)
+	writeRules(t, cfg, "[nudge]\ndirty_threshold = 50\n")
+	_, tests := laravelApp(t, dir, 4, true, "my-reviewer")
+	nudge(t, nudgeCall{tool: "Write", path: tests[0]})
+	writeRules(t, cfg, "[nudge]\ntest_files = 3\ntest_agent = \"my-reviewer\"\n")
+	got := editAll(t, tests[1:])
+	if got[0] != "" || got[1] != "" || got[2] == "" {
+		t.Errorf("fired = %v %v %v, want only the third", got[0] != "", got[1] != "", got[2] != "")
 	}
 }
 
@@ -425,7 +494,7 @@ func TestNudgeTestQualityReviewResets(t *testing.T) {
 
 func TestNudgeTestQualitySettings(t *testing.T) {
 	cfg, dir := nudgeEnv(t)
-	writeOverlay(t, cfg, "[nudge]\ntest_files = 3\ntest_agent = \"my-reviewer\"\n")
+	writeRules(t, cfg, "[nudge]\ntest_files = 3\ntest_agent = \"my-reviewer\"\n")
 	_, tests := laravelApp(t, dir, 3, true, "my-reviewer")
 	got := editAll(t, tests)
 	if got[2] == "" || !strings.Contains(got[2], "Launch the my-reviewer subagent now") {
@@ -443,7 +512,7 @@ func TestNudgeTestQualitySettings(t *testing.T) {
 
 func TestNudgeTestQualityDisabled(t *testing.T) {
 	cfg, dir := nudgeEnv(t)
-	writeOverlay(t, cfg, `disabled = ["test-quality"]`)
+	writeRules(t, cfg, `disabled = ["test-quality"]`+allNudges)
 	_, tests := laravelApp(t, dir, 8, true, "test-quality-checker")
 	if got := editAll(t, tests); got[7] != "" {
 		t.Errorf("disabled signal fired: %q", got[7])
@@ -479,21 +548,21 @@ func firesAt(t *testing.T, dir string, c nudgeCall, max int) int {
 
 func TestNudgeModelThresholds(t *testing.T) {
 	cases := []struct {
-		name, overlay, model string
-		filler, want         int
+		name, rules, model string
+		filler, want       int
 	}{
 		{"fable", "", "claude-fable-5-1", 0, 10},
 		{"haiku", "", "claude-haiku-4-5", 0, 5},
-		{"sub-version override", "[nudge.models]\n\"fable-5-1\" = 6\n", "claude-fable-5-1", 0, 6},
-		{"below the default", "[nudge.models]\nhaiku = 3\n", "claude-haiku-4-5", 0, 3},
+		{"sub-version override", "[nudge]\ndirty_threshold = 5\n[nudge.models]\nfable = 10\n\"fable-5-1\" = 6\n", "claude-fable-5-1", 0, 6},
+		{"below the default", "[nudge]\ndirty_threshold = 5\n[nudge.models]\nhaiku = 3\n", "claude-haiku-4-5", 0, 3},
 		{"model line behind a 1 MB line", "", "claude-fable-5-1", 1 << 20, 10},
 		{"no model within 4 MB", "", "claude-fable-5-1", 5 << 20, 5},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cfg, dir := nudgeEnv(t)
-			if c.overlay != "" {
-				writeOverlay(t, cfg, c.overlay)
+			if c.rules != "" {
+				writeRules(t, cfg, c.rules)
 			}
 			call := nudgeCall{transcript: transcript(t, c.model, c.filler)}
 			if got := firesAt(t, dir, call, 12); got != c.want {
@@ -530,13 +599,13 @@ func TestNudgeSniffOnlyWhenNeeded(t *testing.T) {
 	for _, f := range files {
 		nudge(t, nudgeCall{tool: "Write", path: f, transcript: "x", agentID: "sub"})
 	}
-	writeOverlay(t, cfg, `disabled = ["state-load"]`)
+	writeRules(t, cfg, `disabled = ["state-load"]`+allNudges)
 	nudge(t, nudgeCall{tool: "Write", path: files[4], transcript: "x"})
 }
 
 func TestNudgeAitClause(t *testing.T) {
 	cfg, dir := nudgeEnv(t)
-	writeOverlay(t, cfg, "[nudge]\ndirty_threshold = 1\n")
+	writeRules(t, cfg, "[nudge]\ndirty_threshold = 1\n")
 	project := filepath.Join(dir, "proj")
 	os.MkdirAll(filepath.Join(project, ".ait"), 0o755)
 	os.MkdirAll(filepath.Join(project, "sub"), 0o755)

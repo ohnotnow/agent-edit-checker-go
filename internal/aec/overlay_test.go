@@ -8,23 +8,23 @@ import (
 	"testing"
 )
 
-func TestOverlayPath(t *testing.T) {
+func TestRulesPath(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/x/cfg")
-	got, err := OverlayPath()
+	got, err := RulesPath()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := filepath.Join("/x/cfg", "aec", "rules.toml"); got != want {
-		t.Errorf("OverlayPath() = %q, want %q", got, want)
+		t.Errorf("RulesPath() = %q, want %q", got, want)
 	}
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "/home/x")
-	got, err = OverlayPath()
+	got, err = RulesPath()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := filepath.Join("/home/x", ".config", "aec", "rules.toml"); got != want {
-		t.Errorf("OverlayPath() = %q, want %q", got, want)
+		t.Errorf("RulesPath() = %q, want %q", got, want)
 	}
 }
 
@@ -44,7 +44,7 @@ func TestLoadOverlayInvalid(t *testing.T) {
 	}
 }
 
-func mergeTOML(t *testing.T, src string) (Merged, error) {
+func decodeOverlay(t *testing.T, src string) *overlayFile {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "rules.toml")
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
@@ -52,13 +52,18 @@ func mergeTOML(t *testing.T, src string) (Merged, error) {
 	}
 	ov, err := LoadOverlay(path)
 	if err != nil {
-		return Merged{}, err
+		t.Fatalf("decode: %v\n%s", err, src)
 	}
-	defaults, err := LoadDefaults()
+	return ov
+}
+
+func mergeTOML(t *testing.T, src string) (Merged, error) {
+	t.Helper()
+	builtIn, err := loadExamples()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Merge(defaults, ov)
+	return Merge(builtIn, decodeOverlay(t, src))
 }
 
 func mustMerge(t *testing.T, src string) Merged {
@@ -81,19 +86,10 @@ func ruleByName(t *testing.T, rules []Rule, name string) Rule {
 	return Rule{}
 }
 
-func TestMergeNoOverlay(t *testing.T) {
-	defaults, _ := LoadDefaults()
-	m, err := Merge(defaults, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(m.Rules) != len(defaults) || len(m.Stale) != 0 {
-		t.Fatalf("got %d rules, stale %v", len(m.Rules), m.Stale)
-	}
-	for _, r := range m.Rules {
-		if !r.Enabled || r.Origin != OriginDefault {
-			t.Errorf("%s: enabled=%v origin=%v", r.Name, r.Enabled, r.Origin)
-		}
+func TestMergeEmptyOverlay(t *testing.T) {
+	m := mustMerge(t, "")
+	if len(m.Rules) != len(examples(t)) || len(m.Stale) != 0 || len(m.disabled()) != 0 {
+		t.Errorf("got %d rules, stale %v, disabled %v", len(m.Rules), m.Stale, m.disabled())
 	}
 }
 
@@ -112,9 +108,6 @@ func TestMergeDisabled(t *testing.T) {
 func TestMergeOverridePattern(t *testing.T) {
 	m := mustMerge(t, "[[rules]]\nname = \"no-try-catch\"\npattern = '/catch/'\n")
 	r := ruleByName(t, m.Rules, "no-try-catch")
-	if r.Origin != OriginOverridden {
-		t.Errorf("origin = %v", r.Origin)
-	}
 	if !strings.HasPrefix(r.Message, "Don't add try/catch") {
 		t.Errorf("message changed: %q", r.Message)
 	}
@@ -126,22 +119,22 @@ func TestMergeOverridePattern(t *testing.T) {
 func TestMergeOverrideMessageOnly(t *testing.T) {
 	m := mustMerge(t, "[[rules]]\nname = \"no-try-catch\"\nmessage = \"nope\"\n")
 	r := ruleByName(t, m.Rules, "no-try-catch")
-	if r.Message != "nope" || r.Origin != OriginOverridden || !matches(r.re, "try {") {
+	if r.Message != "nope" || !matches(r.re, "try {") {
 		t.Errorf("got %+v", r)
 	}
 }
 
 func TestMergeNameOnlyBlock(t *testing.T) {
 	m := mustMerge(t, "[[rules]]\nname = \"no-try-catch\"\n")
-	if r := ruleByName(t, m.Rules, "no-try-catch"); r.Origin != OriginDefault {
-		t.Errorf("origin = %v", r.Origin)
+	if r := ruleByName(t, m.Rules, "no-try-catch"); !sameRule(r, exampleRule(t, "no-try-catch")) {
+		t.Errorf("rule changed: %+v", r)
 	}
 }
 
 func TestMergeEnabledKeyIgnored(t *testing.T) {
 	m := mustMerge(t, "disabled = [\"no-try-catch\"]\n[[rules]]\nname = \"no-try-catch\"\nenabled = true\n")
-	if r := ruleByName(t, m.Rules, "no-try-catch"); r.Enabled || r.Origin != OriginDefault {
-		t.Errorf("got enabled=%v origin=%v", r.Enabled, r.Origin)
+	if r := ruleByName(t, m.Rules, "no-try-catch"); r.Enabled {
+		t.Error("an enabled key should do nothing")
 	}
 }
 
@@ -170,8 +163,8 @@ message = "x"
 	if first.Name != "first" || second.Name != "second" {
 		t.Fatalf("user rules should be last in overlay order, got %s, %s", first.Name, second.Name)
 	}
-	if first.Origin != OriginUser || !first.Enabled {
-		t.Errorf("first: origin=%v enabled=%v", first.Origin, first.Enabled)
+	if !first.Enabled {
+		t.Error("first should be enabled")
 	}
 	if second.Enabled {
 		t.Error("disabled should switch off a user rule")
@@ -193,23 +186,20 @@ pattern = '/\bdeploy\b/'
 message = "Check the runbook first."
 `)
 	mine := m.Rules[len(m.Rules)-1]
-	if mine.Name != "mine" || !mine.Prompt || mine.Origin != OriginUser || len(m.Stale) != 0 {
+	if mine.Name != "mine" || !mine.Prompt || len(m.Stale) != 0 {
 		t.Fatalf("user prompt rule: %+v stale=%v", mine, m.Stale)
 	}
 
-	defaults, err := parseRules([]byte("[[rules]]\nname='ask'\nprompt=true\npattern='/x/'\nmessage='m'\n"))
+	builtIn := &Config{Rules: testRules(t, "[[rules]]\nname='ask'\nprompt=true\npattern='/x/'\nmessage='m'\n"), Nudge: exampleNudge(t)}
+	m, err := Merge(builtIn, decodeOverlay(t, "[[rules]]\nname = \"ask\"\npattern = '/y/'\nmessage = \"n\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err = Merge(defaults, decodeOverlay(t, "[[rules]]\nname = \"ask\"\npattern = '/y/'\nmessage = \"n\"\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := m.Rules[0]; !r.Prompt || r.Pattern != "/y/" || r.Message != "n" || r.Origin != OriginOverridden {
+	if r := m.Rules[0]; !r.Prompt || r.Pattern != "/y/" || r.Message != "n" {
 		t.Errorf("overridden prompt rule: %+v", r)
 	}
 
-	_, err = Merge(defaults, decodeOverlay(t, "[[rules]]\nname = \"ask\"\nfiles = ['php']\n"))
+	_, err = Merge(builtIn, decodeOverlay(t, "[[rules]]\nname = \"ask\"\nfiles = ['php']\n"))
 	if err == nil || !strings.Contains(err.Error(), "prompt rules cannot also have") {
 		t.Errorf("adding files to a prompt rule: err=%v", err)
 	}

@@ -41,7 +41,9 @@ var installHooks = []installHook{
 // leaves them alone.
 var phpHooks = []string{"check.php", "tool-use.php", "tool-fails.php", "prompt-context.php", "state-nudge.php"}
 
-// install wires the hooks into a Claude Code settings file.
+// install wires the hooks into a Claude Code settings file and writes the
+// example rules. It never creates or changes rules.toml: until the user
+// does, the hooks do nothing.
 func install(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -71,7 +73,7 @@ func install(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	overlay, err := OverlayPath()
+	rules, err := RulesPath()
 	if err != nil {
 		return err
 	}
@@ -84,6 +86,7 @@ func install(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	plan = append(plan, "[write]  example rules -> "+examplesPath(rules))
 	plan = append(plan, phpNotes(doc)...)
 
 	fmt.Fprintln(stdout, "aec installer")
@@ -92,8 +95,8 @@ func install(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		created = " (will be created)"
 	}
 	fmt.Fprintf(stdout, "  settings: %s%s\n", path, created)
-	fmt.Fprintf(stdout, "  rules:    %s\n\n", overlay)
-	fmt.Fprintln(stdout, "Planned hook changes:")
+	fmt.Fprintf(stdout, "  rules:    %s\n\n", rules)
+	fmt.Fprintln(stdout, "Planned changes:")
 	for _, line := range plan {
 		fmt.Fprintf(stdout, "  %s\n", line)
 	}
@@ -104,8 +107,8 @@ func install(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return nil
 	}
 	if changes == 0 {
-		fmt.Fprintln(stdout, "Everything is already wired up. Nothing to do.")
-		return finishInstall(overlay, stdout)
+		fmt.Fprintln(stdout, "The hooks are already wired up.")
+		return finishInstall(rules, stdout)
 	}
 
 	if yes {
@@ -131,18 +134,33 @@ func install(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "Updated %s\n", path)
-	return finishInstall(overlay, stdout)
-}
-
-func finishInstall(overlay string, stdout io.Writer) error {
-	wrote, err := ensureOverlay(overlay)
-	if err != nil {
+	if err := finishInstall(rules, stdout); err != nil {
 		return err
 	}
-	if wrote {
-		fmt.Fprintf(stdout, "Wrote starter overlay to %s\n", overlay)
+	fmt.Fprintln(stdout, "\nRestart Claude Code (or start a new session) for the hooks to take effect.")
+	return nil
+}
+
+// finishInstall writes the example rules beside the rules.toml at path and
+// says what to do next.
+func finishInstall(path string, stdout io.Writer) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
-	fmt.Fprintln(stdout, "\nDone. Restart Claude Code (or start a new session) for the hooks to take effect.")
+	if err := replaceFile(examplesPath(path), string(exampleRulesTOML)); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Wrote example rules to %s\n\n", examplesPath(path))
+	cfg, err := LoadConfig(path)
+	switch {
+	case err != nil:
+		fmt.Fprintf(stdout, "No rules are running: %v\n", err)
+	case cfg == nil:
+		printNoRules(stdout, path)
+	default:
+		fmt.Fprintf(stdout, "Your rules: %s\n", path)
+		fmt.Fprintln(stdout, "Run aec rules diff to compare them with the examples, or aec tui to switch them on and off.")
+	}
 	return nil
 }
 

@@ -223,6 +223,10 @@ func runSelfUpdate(cfg selfUpdateConfig) error {
 	}
 
 	fmt.Fprintf(cfg.stdout, "Updated to %s.\n", rel.TagName)
+	// This process is still the old binary, so it cannot show or write the
+	// new examples itself.
+	fmt.Fprintln(cfg.stdout, "\nThe example rules may have changed. Your rules.toml has not been touched.")
+	fmt.Fprintln(cfg.stdout, "Run aec install to refresh rules.toml.example, then aec rules diff to compare.")
 	return nil
 }
 

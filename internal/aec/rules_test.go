@@ -1,15 +1,45 @@
 package aec
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestLoadDefaults(t *testing.T) {
-	rules, err := LoadDefaults()
+// examples returns the example rules, all enabled.
+func examples(t *testing.T) []Rule {
+	t.Helper()
+	cfg, err := loadExamples()
 	if err != nil {
-		t.Fatalf("LoadDefaults: %v", err)
+		t.Fatal(err)
 	}
+	return cfg.Rules
+}
+
+// parseRules parses a rules.toml holding only rules.
+func parseRules(data []byte) ([]Rule, error) {
+	cfg, err := parseConfig(append(slices.Clone(data), "\n[log]\n"...))
+	if err != nil {
+		return nil, err
+	}
+	return cfg.Rules, nil
+}
+
+func TestExamplesLoad(t *testing.T) {
+	cfg, err := loadExamples()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Undecoded) != 0 || len(cfg.Disabled) != 0 {
+		t.Errorf("unknown keys %v, disabled %v", cfg.Undecoded, cfg.Disabled)
+	}
+	if cfg.Log != (LogSettings{ToolUse: true, ToolFails: true, Nudges: true}) {
+		t.Errorf("log = %+v", cfg.Log)
+	}
+	if got := signalStates(cfg.Signals); len(got) != len(allSignals) {
+		t.Errorf("signals = %v", got)
+	}
+	rules := cfg.Rules
 	if len(rules) == 0 {
 		t.Fatal("no rules loaded")
 	}
@@ -103,7 +133,7 @@ func TestParseRulesAcceptsTypes(t *testing.T) {
 	}
 }
 
-var defaultRuleNames = []string{
+var exampleRuleNames = []string{
 	"one-test-at-a-time", "no-try-catch", "no-throw", "no-mockery", "no-spy",
 	"no-raw-db", "no-raw-methods", "no-database-assertions", "no-select",
 	"no-php-blocks", "no-flux-field", "no-float-columns", "no-decimal-columns",
@@ -113,45 +143,32 @@ var defaultRuleNames = []string{
 	"question-pause", "verify-claims", "grounded-recommendation",
 }
 
-func TestDefaultRuleNamesAndOrder(t *testing.T) {
-	rules, err := LoadDefaults()
-	if err != nil {
-		t.Fatal(err)
+func TestExampleRuleNamesAndOrder(t *testing.T) {
+	rules := examples(t)
+	if len(rules) != len(exampleRuleNames) {
+		t.Fatalf("got %d rules, want %d", len(rules), len(exampleRuleNames))
 	}
-	if len(rules) != len(defaultRuleNames) {
-		t.Fatalf("got %d rules, want %d", len(rules), len(defaultRuleNames))
-	}
-	for i, want := range defaultRuleNames {
+	for i, want := range exampleRuleNames {
 		if rules[i].Name != want {
 			t.Errorf("rule %d = %q, want %q", i, rules[i].Name, want)
 		}
 	}
 	for _, name := range []string{"no-em-dash", "no-disguised-dash"} {
-		r := defaultRule(t, name)
+		r := exampleRule(t, name)
 		if len(r.Files) != 1 || r.Files[0] != "*" || r.Command != "/./s" {
 			t.Errorf("%s: files=%v command=%q, want [*] and /./s", name, r.Files, r.Command)
 		}
 	}
 }
 
-func defaultRule(t *testing.T, name string) Rule {
+func exampleRule(t *testing.T, name string) Rule {
 	t.Helper()
-	rules, err := LoadDefaults()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range rules {
-		if r.Name == name {
-			return r
-		}
-	}
-	t.Fatalf("no default rule %q", name)
-	return Rule{}
+	return ruleByName(t, examples(t), name)
 }
 
 func checkRule(t *testing.T, name string, matches, misses []string) {
 	t.Helper()
-	r := defaultRule(t, name)
+	r := exampleRule(t, name)
 	for _, s := range matches {
 		if ok, _ := r.re.MatchString(s); !ok {
 			t.Errorf("%s should match %q", name, s)
@@ -164,7 +181,7 @@ func checkRule(t *testing.T, name string, matches, misses []string) {
 	}
 }
 
-func TestDefaultRuleMatches(t *testing.T) {
+func TestExampleRuleMatches(t *testing.T) {
 	dash := func(cp rune) string { return "a" + string(cp) + "b" }
 	checkRule(t, "no-em-dash",
 		[]string{dash(0x2014), dash(0x2013), dash(0x2012), dash(0x2015), dash(0xFE58)},

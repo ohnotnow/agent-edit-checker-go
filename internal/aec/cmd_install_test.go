@@ -83,20 +83,28 @@ func TestInstallFresh(t *testing.T) {
 	if b := backups(t, path); len(b) != 0 {
 		t.Errorf("unexpected backups %v", b)
 	}
-	overlay := filepath.Join(home, ".config", "aec", "rules.toml")
-	if _, err := os.Stat(overlay); err != nil {
-		t.Errorf("starter overlay not written: %v", err)
+	example := filepath.Join(home, ".config", "aec", "rules.toml.example")
+	if got := filesUnder(t, filepath.Dir(example)); !reflect.DeepEqual(got, []string{"rules.toml.example"}) {
+		t.Errorf("config directory holds %v", got)
 	}
-	for _, s := range []string{"(will be created)", "[add]    PreToolUse (matcher: Write|Edit) -> ~/bin/aec hook edit", "[add]    PostToolUseFailure -> ~/bin/aec hook tool-fails", "[add]    UserPromptSubmit -> ~/bin/aec hook prompt", "[add]    PostToolUse (matcher: Write|Edit|Read|Agent) -> ~/bin/aec hook nudge", "Wrote starter overlay to " + overlay, "Restart Claude Code"} {
+	if data, _ := os.ReadFile(example); string(data) != string(exampleRulesTOML) {
+		t.Error("the example file is not the embedded one")
+	}
+	for _, s := range []string{"(will be created)", "[add]    PreToolUse (matcher: Write|Edit) -> ~/bin/aec hook edit", "[add]    PostToolUseFailure -> ~/bin/aec hook tool-fails", "[add]    UserPromptSubmit -> ~/bin/aec hook prompt", "[add]    PostToolUse (matcher: Write|Edit|Read|Agent) -> ~/bin/aec hook nudge", "[write]  example rules -> " + example, "Wrote example rules to " + example,
+		"aec has no rules yet, so it will not do anything.\n", "Copy it to rules.toml in the same folder", "Restart Claude Code"} {
 		if !strings.Contains(stdout, s) {
 			t.Errorf("missing %q in:\n%s", s, stdout)
 		}
 	}
 
 	before, _ := os.ReadFile(path)
+	os.WriteFile(example, []byte("# from an older release\n"), 0o644)
 	code, stdout, _ = runOut(t, "", "install", "--yes", "--settings="+path)
+	if data, _ := os.ReadFile(example); string(data) != string(exampleRulesTOML) {
+		t.Error("second run did not refresh the example file")
+	}
 	after, _ := os.ReadFile(path)
-	if code != 0 || strings.Count(stdout, "[ok]") != 5 || !strings.Contains(stdout, "Nothing to do") {
+	if code != 0 || strings.Count(stdout, "[ok]") != 5 || !strings.Contains(stdout, "already wired up") {
 		t.Errorf("second run: code=%d\n%s", code, stdout)
 	}
 	if string(before) != string(after) || len(backups(t, path)) != 0 {
@@ -194,20 +202,69 @@ func TestInstallLeavesOthersAlone(t *testing.T) {
 	}
 }
 
+func TestInstallLeavesRulesFileAlone(t *testing.T) {
+	for name, c := range map[string]struct{ src, want string }{
+		"working": {noPanicRule, "Run aec rules diff"},
+		"broken":  {"disabled = [\n", "No rules are running: "},
+		"old":     {oldFormatLine + "\n", "run aec rules migrate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := installEnv(t)
+			writeRules(t, filepath.Join(home, ".config"), c.src)
+			rules := filepath.Join(home, ".config", "aec", "rules.toml")
+			settings := "--settings=" + filepath.Join(home, "settings.json")
+			for _, args := range [][]string{{"--dry-run"}, {"--yes"}, {"--yes"}} {
+				code, stdout, _ := runOut(t, "", append([]string{"install", settings}, args...)...)
+				if code != 0 || (args[0] == "--yes") != strings.Contains(stdout, c.want) {
+					t.Errorf("%v: code=%d\n%s", args, code, stdout)
+				}
+				if strings.Contains(stdout, "no rules yet") {
+					t.Errorf("%v: said there are no rules:\n%s", args, stdout)
+				}
+				if data, _ := os.ReadFile(rules); string(data) != c.src {
+					t.Errorf("%v: rules.toml changed: %q", args, data)
+				}
+			}
+		})
+	}
+}
+
+// The advice install prints has to work: copying the example runs it all.
+func TestCopiedExampleRunsEveryRule(t *testing.T) {
+	home := installEnv(t)
+	runOut(t, "", "install", "--yes", "--settings="+filepath.Join(home, "settings.json"))
+	rules := filepath.Join(home, ".config", "aec", "rules.toml")
+	if err := copyFile(examplesPath(rules), rules); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(rules)
+	if err != nil || len(cfg.Rules) != len(exampleRuleNames) {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	for _, r := range cfg.Rules {
+		if !r.Enabled {
+			t.Errorf("%s is off", r.Name)
+		}
+	}
+	if code, _ := run(t, tryPHP, "hook", "edit"); code != 2 {
+		t.Errorf("code=%d, want a blocked edit", code)
+	}
+}
+
 func TestInstallDryRunAndAbort(t *testing.T) {
 	home := installEnv(t)
 	path := filepath.Join(home, "settings.json")
-	overlay := filepath.Join(home, ".config", "aec", "rules.toml")
+	config := filepath.Join(home, ".config")
 
 	code, stdout, _ := runOut(t, "", "install", "--dry-run", "--settings="+path)
-	if code != 0 || !strings.Contains(stdout, "Dry run, no files were changed.") {
+	if code != 0 || !strings.Contains(stdout, "Dry run, no files were changed.") || !strings.Contains(stdout, "rules.toml.example") {
 		t.Errorf("dry run: code=%d\n%s", code, stdout)
 	}
 	code, stdout, _ = runOut(t, "n\n", "install", "--settings="+path)
 	if code != 0 || !strings.Contains(stdout, "Proceed? This will back up and update "+path+". [y/N] Aborted, nothing changed.") {
 		t.Errorf("abort: code=%d\n%s", code, stdout)
 	}
-	for _, p := range []string{path, overlay} {
+	for _, p := range []string{path, config} {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("%s was written", p)
 		}

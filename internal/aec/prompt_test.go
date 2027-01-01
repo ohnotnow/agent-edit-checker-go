@@ -43,12 +43,12 @@ func TestCheckPrompt(t *testing.T) {
 }
 
 func TestHookPrompt(t *testing.T) {
-	useTempConfig(t)
+	useExamples(t)
 	code, stdout, stderr := runOut(t, `{"prompt":"what do you recommend?"}`, "hook", "prompt")
 	if code != 0 || stderr != "" {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
-	want := defaultRule(t, "question-pause").Message + "\n\n" + defaultRule(t, "grounded-recommendation").Message + "\n"
+	want := exampleRule(t, "question-pause").Message + "\n\n" + exampleRule(t, "grounded-recommendation").Message + "\n"
 	if stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
 	}
@@ -62,7 +62,7 @@ func TestHookPromptQuiet(t *testing.T) {
 		"invalid json":   "not json",
 	} {
 		t.Run(name, func(t *testing.T) {
-			useTempConfig(t)
+			useExamples(t)
 			code, stdout, stderr := runOut(t, payload, "hook", "prompt")
 			if code != 0 || stdout != "" || stderr != "" {
 				t.Errorf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
@@ -73,8 +73,8 @@ func TestHookPromptQuiet(t *testing.T) {
 
 func TestHookPromptDisabled(t *testing.T) {
 	dir := useTempConfig(t)
-	writeOverlay(t, dir, `disabled = ["question-pause"]`)
-	code, stdout, _ := runOut(t, `{"prompt":"ready?"}`, "hook", "prompt")
+	writeRules(t, dir, "disabled = [\"two\"]\n"+promptRules)
+	code, stdout, _ := runOut(t, `{"prompt":"cats"}`, "hook", "prompt")
 	if code != 0 || stdout != "" {
 		t.Errorf("code=%d stdout=%q", code, stdout)
 	}
@@ -87,19 +87,19 @@ func TestHookPromptTakesNoArguments(t *testing.T) {
 	}
 }
 
-func TestDefaultPromptRules(t *testing.T) {
+func TestExamplePromptRules(t *testing.T) {
 	checkRule(t, "question-pause", []string{"ready?"}, []string{"ready."})
 	checkRule(t, "verify-claims", []string{"kk what is the limit", "is that right kk"}, []string{"backpack", "kkk"})
 	checkRule(t, "grounded-recommendation",
 		[]string{"What would you Recommend", "how should we do this", "which approach", "what's your take", "should I use x"},
 		[]string{"recommended reading list", "carry on"})
 	for _, name := range []string{"question-pause", "verify-claims", "grounded-recommendation"} {
-		r := defaultRule(t, name)
+		r := exampleRule(t, name)
 		if !r.Prompt || strings.HasPrefix(r.Message, "\n") || strings.HasSuffix(r.Message, "\n") {
 			t.Errorf("%s: prompt=%v message=%q", name, r.Prompt, r.Message)
 		}
 	}
-	if lines := strings.Split(defaultRule(t, "question-pause").Message, "\n"); len(lines) != 4 {
+	if lines := strings.Split(exampleRule(t, "question-pause").Message, "\n"); len(lines) != 4 {
 		t.Errorf("question-pause should have 4 lines, got %d", len(lines))
 	}
 }

@@ -14,12 +14,14 @@ commands:
                PostToolUseFailure hook, logs failed tool calls (payload on stdin)
   hook prompt  UserPromptSubmit hook, adds matching prompt rule messages to context
   hook nudge   PostToolUse hook, nudges the agent to re-read and review (payload on stdin)
-  rules list   Print the effective rules as TOML, annotated with their origin
+  rules list   Print what your rules.toml runs, as TOML
   rules show <name>
-               Print one default rule as TOML, ready to paste into the overlay
-  rules diff   Show what the overlay changes from the defaults
+               Print one example rule as TOML, ready to paste into rules.toml
+  rules diff   Compare your rules.toml with the example rules
+  rules migrate
+               Convert a rules.toml written for an older aec [--yes]
   tui          Toggle rules interactively
-  install      Wire the hooks into Claude Code's settings
+  install      Wire the hooks into Claude Code's settings and write the example rules
                [--scope user|project|local] [--settings <path>] [--dry-run] [--yes]
   version      Show version and check for updates
   self-update  Download and install the latest release [--check] [--yes]
@@ -42,6 +44,7 @@ var commands = map[string]command{
 	"rules list":      rulesList,
 	"rules show":      rulesShow,
 	"rules diff":      rulesDiff,
+	"rules migrate":   rulesMigrate,
 	"tui":             tui,
 	"install":         install,
 	"version":         version,

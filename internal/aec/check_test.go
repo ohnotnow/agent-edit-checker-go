@@ -25,7 +25,7 @@ func TestFileType(t *testing.T) {
 	}
 }
 
-// testRules parses TOML and marks every rule enabled, as LoadDefaults does.
+// testRules parses a rules.toml holding only rules.
 func testRules(t *testing.T, src string) []Rule {
 	t.Helper()
 	rules, err := parseRules([]byte(src))

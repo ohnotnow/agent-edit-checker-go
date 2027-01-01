@@ -23,15 +23,10 @@ func signalStates(sigs []Signal) []string {
 
 func TestMergeSignals(t *testing.T) {
 	all := []string{"state-load=on", "confidence-check=on", "test-quality=on"}
-	rules, _ := LoadDefaults()
-	m, err := Merge(rules, nil)
-	if err != nil || !slices.Equal(signalStates(m.Signals), all) {
-		t.Errorf("nil overlay: %v %v", err, signalStates(m.Signals))
-	}
 	if got := signalStates(mustMerge(t, "").Signals); !slices.Equal(got, all) {
 		t.Errorf("empty overlay: %v", got)
 	}
-	m = mustMerge(t, `disabled = ["confidence-check", "no-throw"]`)
+	m := mustMerge(t, `disabled = ["confidence-check", "no-throw"]`)
 	if got := signalStates(m.Signals); !slices.Equal(got, []string{"state-load=on", "confidence-check=off", "test-quality=on"}) {
 		t.Errorf("got %v", got)
 	}
@@ -56,43 +51,65 @@ func TestReservedSignalNames(t *testing.T) {
 	}
 }
 
-func TestRulesListShowsSignals(t *testing.T) {
-	dir := useTempConfig(t)
-	writeOverlay(t, dir, `disabled = ["test-quality"]`)
-	_, stdout, _ := runOut(t, "", "rules", "list")
-	for _, s := range []string{"# signal state-load: enabled\n", "# signal confidence-check: enabled\n", "# signal test-quality: disabled\n"} {
-		if !strings.Contains(stdout, s) {
-			t.Errorf("missing %q", s)
+func TestConfiguredSignals(t *testing.T) {
+	cases := []struct {
+		src  string
+		want []string
+	}{
+		{"", nil},
+		{"[nudge]\n", nil},
+		{"[nudge]\nconfidence_streak = 3\n", []string{"confidence-check=on"}},
+		{"[nudge]\ntest_files = 3\ntest_agent = \"a\"\n", []string{"test-quality=on"}},
+		{"disabled = [\"state-load\", \"confidence-check\"]\n[nudge]\ndirty_threshold = 3\n", []string{"state-load=off"}},
+		{`disabled = ["test-quality"]` + allNudges, []string{"state-load=on", "confidence-check=on", "test-quality=off"}},
+	}
+	for _, c := range cases {
+		cfg, err := parseConfig([]byte(c.src))
+		if err != nil {
+			t.Fatalf("%q: %v", c.src, err)
+		}
+		if got := signalStates(cfg.Signals); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.src, got, c.want)
 		}
 	}
 }
 
-func TestRulesDiffShowsDisabledSignal(t *testing.T) {
+func TestRulesListShowsSignals(t *testing.T) {
 	dir := useTempConfig(t)
-	writeOverlay(t, dir, `disabled = ["confidence-check"]`)
-	_, stdout, _ := runOut(t, "", "rules", "diff")
-	if stdout != "disabled: confidence-check\n" {
-		t.Errorf("got %q", stdout)
+	writeRules(t, dir, "disabled = [\"confidence-check\"]\n[nudge]\ndirty_threshold = 3\nconfidence_streak = 4\n")
+	_, stdout, _ := runOut(t, "", "rules", "list")
+	for _, s := range []string{"# nudge state-load: enabled\n", "# nudge confidence-check: disabled\n"} {
+		if !strings.Contains(stdout, s) {
+			t.Errorf("missing %q", s)
+		}
+	}
+	if strings.Contains(stdout, "test-quality") {
+		t.Errorf("listed a signal with no settings:\n%s", stdout)
 	}
 }
 
 func TestTuiTogglesSignals(t *testing.T) {
 	dir := useTempConfig(t)
 	path := filepath.Join(dir, "aec", "rules.toml")
-	merged := mustMerge(t, "")
-	m := tuiModel{rules: merged.Rules, signals: merged.Signals, path: path, width: 100, height: 100}
+	writeRules(t, dir, allNudges)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTuiModel(cfg, path, true)
+	m.width, m.height = 100, 100
 	if !strings.Contains(m.View(), "[x] test-quality") {
 		t.Fatalf("view lacks signal rows:\n%s", m.View())
 	}
-	for range len(merged.Rules) + 2 {
+	for range 2 {
 		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
 		m = next.(tuiModel)
 	}
 	next, _ := m.Update(tea.KeyMsg{Type: tea.KeySpace})
 	m = next.(tuiModel)
-	ov, err := LoadOverlay(path)
-	if err != nil || !slices.Equal(ov.Disabled, []string{"test-quality"}) || m.signals[2].Enabled {
-		t.Fatalf("toggle: %v %v enabled=%v", ov, err, m.signals[2].Enabled)
+	cfg, err = LoadConfig(path)
+	if err != nil || !slices.Equal(cfg.Disabled, []string{"test-quality"}) || m.signals[2].Enabled {
+		t.Fatalf("toggle: %v %v enabled=%v", cfg, err, m.signals[2].Enabled)
 	}
 	if row := m.row(len(m.rules) + 2); !strings.Contains(row, "[ ] test-quality") || !strings.Contains(row, "test review") {
 		t.Errorf("row = %q", row)
@@ -104,8 +121,8 @@ func TestTuiTogglesSignals(t *testing.T) {
 	}
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeySpace})
 	m = next.(tuiModel)
-	ov, _ = LoadOverlay(path)
-	if len(ov.Disabled) != 0 || !m.signals[2].Enabled {
-		t.Errorf("toggle back: %v", ov.Disabled)
+	cfg, _ = LoadConfig(path)
+	if len(cfg.Disabled) != 0 || !m.signals[2].Enabled {
+		t.Errorf("toggle back: %v", cfg.Disabled)
 	}
 }

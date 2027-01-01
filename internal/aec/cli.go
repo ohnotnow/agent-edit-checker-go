@@ -3,43 +3,58 @@ package aec
 import (
 	"fmt"
 	"io"
+	"path/filepath"
+	"slices"
 )
 
-// loadForCLI returns the effective rules and the overlay for a CLI
-// command. Unlike the hooks it creates the starter overlay when none
-// exists and prints warnings on stderr. A broken overlay is an error,
-// not a fallback to the defaults.
-func loadForCLI(stderr io.Writer) (Merged, *overlayFile, error) {
-	path, err := OverlayPath()
+// loadForCLI returns the user's rules for a command, with warnings on
+// stderr about parts of the file that do nothing. It writes no files. With
+// no rules.toml it says so on stdout and returns nil, and the command has
+// nothing more to do. Unlike in the hooks, a broken file is an error.
+func loadForCLI(stdout, stderr io.Writer) (*Config, error) {
+	path, err := RulesPath()
 	if err != nil {
-		return Merged{}, nil, err
+		return nil, err
 	}
-	wrote, err := ensureOverlay(path)
+	cfg, err := LoadConfig(path)
 	if err != nil {
-		return Merged{}, nil, err
+		return nil, validationErr("%v", err)
 	}
-	if wrote {
-		fmt.Fprintf(stderr, "aec: wrote starter overlay to %s\n", path)
+	if cfg == nil {
+		printNoRules(stdout, path)
+		return nil, nil
 	}
-	ov, err := LoadOverlay(path)
-	if err != nil {
-		return Merged{}, nil, validationErr("%v", err)
-	}
-	defaults, err := LoadDefaults()
-	if err != nil {
-		return Merged{}, nil, err
-	}
-	merged, err := Merge(defaults, ov)
-	if err != nil {
-		return Merged{}, nil, validationErr("%s: %v", path, err)
-	}
-	for _, name := range merged.Stale {
-		fmt.Fprintf(stderr, "aec: overlay: %q is not a default rule and is not a complete rule; ignored\n", name)
-	}
-	if ov != nil {
-		for _, key := range ov.Undecoded {
-			fmt.Fprintf(stderr, "aec: overlay: unknown key %q; ignored\n", key)
+	for _, name := range cfg.Disabled {
+		if !cfg.has(name) {
+			fmt.Fprintf(stderr, "aec: %s: disabled lists %q, which is not in the file\n", path, name)
 		}
 	}
-	return merged, ov, nil
+	for _, key := range cfg.Undecoded {
+		fmt.Fprintf(stderr, "aec: %s: unknown key %q; ignored\n", path, key)
+	}
+	return cfg, nil
+}
+
+// has reports whether the file holds a rule, or settings for a nudge
+// signal, with this name.
+func (c *Config) has(name string) bool {
+	return slices.ContainsFunc(c.Rules, func(r Rule) bool { return r.Name == name }) ||
+		slices.ContainsFunc(c.Signals, func(s Signal) bool { return s.Name == name })
+}
+
+// examplesPath is where aec install writes the example rules, beside the
+// rules.toml at rulesPath.
+func examplesPath(rulesPath string) string { return rulesPath + ".example" }
+
+// printNoRules tells someone with no rules.toml at path how to get one.
+func printNoRules(w io.Writer, path string) {
+	home, _ := userHomeDir()
+	example := tildePath(home, examplesPath(path))
+	fmt.Fprintln(w, "aec has no rules yet, so it will not do anything.")
+	if isRegularFile(examplesPath(path)) {
+		fmt.Fprintf(w, "Example rules: %s\n", example)
+	} else {
+		fmt.Fprintf(w, "Run aec install to write example rules to %s\n", example)
+	}
+	fmt.Fprintf(w, "Copy it to %s in the same folder and keep what suits you.\n", filepath.Base(path))
 }

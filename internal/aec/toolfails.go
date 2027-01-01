@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"path/filepath"
 )
 
 // failurePayload is the part of Claude Code's PostToolUseFailure JSON the
@@ -38,18 +39,21 @@ func (p failurePayload) detail() string {
 	return buf.String()
 }
 
-// logToolFailure appends one line per failed tool call to tool-fails.log:
-// timestamp, tool name, detail and error. Interrupts (the user pressed
-// escape) and unreadable input are skipped. It never fails.
+// logToolFailure appends one line per failed tool call to tool-fails.log,
+// when rules.toml turns that log on: timestamp, tool name, detail and
+// error. Interrupts (the user pressed escape) and unreadable input are
+// skipped. It never fails.
 func logToolFailure(stdin io.Reader) {
 	var p failurePayload
 	if err := json.NewDecoder(stdin).Decode(&p); err != nil || p.IsInterrupt {
 		return
 	}
+	cfg, err := loadHookConfig()
+	if cfg == nil || err != nil || !cfg.Log.ToolFails {
+		return
+	}
 	if p.ToolName == "" {
 		p.ToolName = "unknown"
 	}
-	if path, ok := logPath("tool-fails.log"); ok {
-		appendLog(path, p.ToolName, p.detail(), p.Error)
-	}
+	appendLog(filepath.Join(cfg.dir, "tool-fails.log"), p.ToolName, p.detail(), p.Error)
 }

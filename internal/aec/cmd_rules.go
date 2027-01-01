@@ -1,150 +1,139 @@
 package aec
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
-// rulesList prints the effective rule set as TOML, one block per rule,
-// each preceded by a comment naming its origin and disabled state.
+// rulesList prints what rules.toml holds as TOML: each rule, marked when it
+// is disabled, then the nudge settings and logs.
 func rulesList(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	if len(args) != 0 {
 		return usageErr("rules list takes no arguments")
 	}
-	merged, _, err := loadForCLI(stderr)
-	if err != nil {
+	cfg, err := loadForCLI(stdout, stderr)
+	if cfg == nil || err != nil {
 		return err
 	}
-	for _, r := range merged.Rules {
-		tag := r.Origin.String()
+	for _, r := range cfg.Rules {
 		if !r.Enabled {
-			tag += ", disabled"
+			fmt.Fprintln(stdout, "# disabled")
 		}
-		fmt.Fprintf(stdout, "# %s\n", tag)
 		if err := emitRule(stdout, r); err != nil {
 			return err
 		}
 	}
-	if err := emitNudge(stdout, merged.Nudge, merged.NudgeChanged); err != nil {
-		return err
-	}
-	fmt.Fprintln(stdout)
-	for _, s := range merged.Signals {
+	for _, s := range cfg.Signals {
 		state := "enabled"
 		if !s.Enabled {
 			state = "disabled"
 		}
-		fmt.Fprintf(stdout, "# signal %s: %s\n", s.Name, state)
+		fmt.Fprintf(stdout, "# nudge %s: %s\n", s.Name, state)
 	}
-	return nil
+	if err := emitNudge(stdout, cfg.Nudge); err != nil {
+		return err
+	}
+	return emitLog(stdout, cfg.Log)
 }
 
-// rulesShow prints one default rule as TOML, for pasting into the overlay.
+// rulesShow prints one example rule as TOML, for pasting into rules.toml.
 func rulesShow(args []string, _ io.Reader, stdout, _ io.Writer) error {
 	if len(args) != 1 {
 		return usageErr("rules show needs exactly one rule name")
 	}
-	name := args[0]
-	defaults, err := LoadDefaults()
+	examples, err := loadExamples()
 	if err != nil {
 		return err
 	}
-	for _, r := range defaults {
-		if r.Name == name {
-			return emitRule(stdout, r)
-		}
+	i := ruleIndex(examples.Rules, args[0])
+	if i < 0 {
+		return notFoundErr("no example rule named %q", args[0])
 	}
-	return notFoundErr("no default rule named %q", name)
+	return emitRule(stdout, examples.Rules[i])
 }
 
-// rulesDiff prints, for every default the overlay touches, the changed
-// keys with the default and override values, then the disabled list and
-// the names of user rules.
+func ruleIndex(rules []Rule, name string) int {
+	return slices.IndexFunc(rules, func(r Rule) bool { return r.Name == name })
+}
+
+// rulesDiff compares rules.toml with the examples in this binary: the keys
+// that differ in rules both have, nudge settings that differ, then the
+// names of rules only one of them has.
 func rulesDiff(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	if len(args) != 0 {
 		return usageErr("rules diff takes no arguments")
 	}
-	merged, ov, err := loadForCLI(stderr)
-	if err != nil {
+	cfg, err := loadForCLI(stdout, stderr)
+	if cfg == nil || err != nil {
 		return err
 	}
-	defaults, err := LoadDefaults()
+	examples, err := loadExamples()
 	if err != nil {
 		return err
-	}
-	byName := make(map[string]Rule, len(defaults))
-	for _, r := range defaults {
-		byName[r.Name] = r
 	}
 
-	changed := false
-	var users []string
-	for _, r := range merged.Rules {
-		switch r.Origin {
-		case OriginUser:
-			users = append(users, r.Name)
-		case OriginOverridden:
-			changed = true
-			fmt.Fprintf(stdout, "%s\n", r.Name)
-			for _, d := range ruleDiff(byName[r.Name], r) {
-				fmt.Fprintf(stdout, "  %s\n    default:  %s\n    override: %s\n", d.key, d.before, d.after)
-			}
-			fmt.Fprintln(stdout)
+	same := true
+	section := func(title string, diffs []keyDiff) {
+		if len(diffs) == 0 {
+			return
 		}
-	}
-	if len(merged.NudgeChanged) > 0 {
-		changed = true
-		defaultNudge, err := LoadDefaultNudge()
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(stdout, "nudge")
-		for _, d := range nudgeDiff(defaultNudge, merged.Nudge, merged.NudgeChanged) {
-			fmt.Fprintf(stdout, "  %s\n    default:  %s\n    override: %s\n", d.key, d.before, d.after)
+		same = false
+		fmt.Fprintln(stdout, title)
+		for _, d := range diffs {
+			fmt.Fprintf(stdout, "  %s\n    example: %s\n    yours:   %s\n", d.key, d.example, d.yours)
 		}
 		fmt.Fprintln(stdout)
 	}
-	var disabled []string
-	if ov != nil {
-		for _, name := range ov.Disabled {
-			if _, ok := byName[name]; ok || isSignalName(name) {
-				disabled = append(disabled, name)
-			}
+	var missing, own []string
+	for _, e := range examples.Rules {
+		if i := ruleIndex(cfg.Rules, e.Name); i >= 0 {
+			section(e.Name, ruleDiff(e, cfg.Rules[i]))
+		} else {
+			missing = append(missing, e.Name)
 		}
 	}
-	if len(disabled) > 0 {
-		changed = true
-		fmt.Fprintf(stdout, "disabled: %s\n", strings.Join(disabled, ", "))
+	for _, r := range cfg.Rules {
+		if ruleIndex(examples.Rules, r.Name) < 0 {
+			own = append(own, r.Name)
+		}
 	}
-	if len(users) > 0 {
-		changed = true
-		fmt.Fprintf(stdout, "user rules: %s\n", strings.Join(users, ", "))
+	section("nudge settings", nudgeDiff(examples.Nudge, cfg.Nudge))
+	if len(missing) > 0 {
+		same = false
+		fmt.Fprintf(stdout, "examples you do not have: %s\n", strings.Join(missing, ", "))
 	}
-	if !changed {
-		fmt.Fprintln(stdout, "no changes from default")
+	if len(own) > 0 {
+		same = false
+		fmt.Fprintf(stdout, "rules only you have: %s\n", strings.Join(own, ", "))
+	}
+	if same {
+		fmt.Fprintln(stdout, "no differences from the examples")
 	}
 	return nil
 }
 
-type keyDiff struct{ key, before, after string }
+type keyDiff struct{ key, example, yours string }
 
-// ruleDiff lists the keys whose value differs between a and b, in the
-// emitter's key order, with both values rendered for reading.
-func ruleDiff(a, b Rule) []keyDiff {
+// ruleDiff lists the keys whose value differs between an example rule and
+// the user's, in the emitter's key order, with both values rendered for
+// reading.
+func ruleDiff(example, yours Rule) []keyDiff {
 	var out []keyDiff
 	add := func(key, x, y string) {
 		if x != y {
-			out = append(out, keyDiff{key, x, y})
+			out = append(out, keyDiff{key, cmp.Or(x, "unset"), cmp.Or(y, "unset")})
 		}
 	}
-	add("files", strings.Join(a.Files, ", "), strings.Join(b.Files, ", "))
-	add("command", a.Command, b.Command)
-	add("prompt", promptKey(a), promptKey(b))
-	add("type", ruleType(a), ruleType(b))
-	add("pattern", a.Pattern, b.Pattern)
-	add("max_matches", maxMatches(a), maxMatches(b))
-	add("message", a.Message, b.Message)
+	add("files", strings.Join(example.Files, ", "), strings.Join(yours.Files, ", "))
+	add("command", example.Command, yours.Command)
+	add("prompt", promptKey(example), promptKey(yours))
+	add("type", ruleType(example), ruleType(yours))
+	add("pattern", example.Pattern, yours.Pattern)
+	add("max_matches", maxMatches(example), maxMatches(yours))
+	add("message", example.Message, yours.Message)
 	return out
 }
 
@@ -164,7 +153,7 @@ func ruleType(r Rule) string {
 
 func maxMatches(r Rule) string {
 	if r.MaxMatches == nil {
-		return "unset"
+		return ""
 	}
 	return fmt.Sprint(*r.MaxMatches)
 }

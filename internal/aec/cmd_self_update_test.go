@@ -203,7 +203,13 @@ func TestRunSelfUpdate_HappyPath(t *testing.T) {
 	if !strings.Contains(out.String(), "Updated to v9.9.9") {
 		t.Errorf("expected confirmation, got %q", out.String())
 	}
+	if !strings.Contains(out.String(), examplesMayHaveChanged) {
+		t.Errorf("no word about the example rules: %q", out.String())
+	}
 }
+
+// examplesMayHaveChanged opens the note that follows a completed update.
+const examplesMayHaveChanged = "The example rules may have changed."
 
 func TestRunSelfUpdate_AlreadyLatest(t *testing.T) {
 	dir := t.TempDir()
@@ -235,6 +241,9 @@ func TestRunSelfUpdate_AlreadyLatest(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Already up to date") {
 		t.Errorf("expected up-to-date message, got %q", out.String())
+	}
+	if strings.Contains(out.String(), examplesMayHaveChanged) {
+		t.Error("mentioned new example rules without updating")
 	}
 }
 
@@ -550,6 +559,9 @@ func TestRunSelfUpdate_PackageManagerRedirect(t *testing.T) {
 	if !strings.Contains(output, "brew upgrade aec") {
 		t.Errorf("expected brew upgrade hint, got %q", output)
 	}
+	if strings.Contains(out.String(), examplesMayHaveChanged) {
+		t.Error("mentioned new example rules without updating")
+	}
 }
 
 func TestRunSelfUpdate_CheckUpToDate(t *testing.T) {
@@ -598,6 +610,9 @@ func TestRunSelfUpdate_CheckNewerAvailable(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "v9.9.9 is available") {
 		t.Errorf("expected available-version output, got %q", out.String())
+	}
+	if strings.Contains(out.String(), examplesMayHaveChanged) {
+		t.Error("mentioned new example rules without updating")
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Errorf("expected empty target dir under --check, got %v", entries)
@@ -694,6 +709,9 @@ func TestRunSelfUpdate_PromptNoAborts(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Aborted") {
 		t.Errorf("expected aborted output, got %q", out.String())
+	}
+	if strings.Contains(out.String(), examplesMayHaveChanged) {
+		t.Error("mentioned new example rules without updating")
 	}
 }
 

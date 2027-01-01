@@ -20,8 +20,9 @@ cmd/aec/main.go          one line: os.Exit(aec.Run(...))
 internal/aec/            everything else, one flat package
   rules.toml             the example rules, embedded with go:embed and written out as rules.toml.example
   testdata/fixtures/     JSON hook payloads per rule: edit/, bash/, prompt/
+scripts/release-notes.sh prints a version's CHANGELOG.md section, used as the GitHub release notes
 scripts/php-parity.sh    runs every fixture through Go and the old PHP hooks, reports disagreements
-.github/workflows/release.yml   on a v* tag: test job (vet, test, govulncheck) gates a 6-target cross-compile on latest stable Go
+.github/workflows/release.yml   on a v* tag: test job (changelog section, vet, test, govulncheck) gates a 6-target cross-compile on latest stable Go
 ```
 
 ## Core Concepts

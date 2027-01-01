@@ -243,7 +243,7 @@ go test ./...
 go build -o aec ./cmd/aec
 ```
 
-Releases are built by GitHub Actions on a `v*` tag, with the version stamped in at build time. See `TECHNICAL_OVERVIEW.md` for how the code fits together.
+Releases are built by GitHub Actions on a `v*` tag, with the version stamped in at build time. The release notes are that version's section of `CHANGELOG.md`, and the release stops if there isn't one. See `TECHNICAL_OVERVIEW.md` for how the code fits together.
 
 ## License
 
